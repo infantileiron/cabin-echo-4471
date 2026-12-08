@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from src.business.profile import PROFILE
+from src.checklists import materialize_run_checklist, read_checklist
 from src.contracts import ReviewInput
 from src.exports import as_csv
 from src.reviews import decide, read_review
@@ -17,8 +18,20 @@ def plan(run_id: str, actor=Depends(identity)):
     with engine.connect() as conn:
         run = require_run(conn, run_id, succeeded=True)
         review = read_review(conn, run_id)
+    result = run["result"] or {}
     return {"run_id": run_id, "project": PROFILE["title"], "review": review,
-            "items": run["result"]["items"]}
+            "metrics": result.get("metrics"), "checklist": result.get("checklist"),
+            "items": result["items"]}
+
+
+@router.post("/{run_id}/checklist", status_code=201)
+def publish_checklist(run_id: str, actor=Depends(require_role("analyst"))):
+    """把一次成功计算的每台一行清单幂等写入当天清单（同日重跑不新增行）。"""
+    with engine.begin() as conn:
+        run = require_run(conn, run_id, succeeded=True)
+        day, row_count = materialize_run_checklist(conn, run, run["result"])
+        checklist = read_checklist(conn, day)
+    return {"day": day.isoformat(), "rows": row_count, "checklist": checklist}
 
 
 @router.post("/{run_id}/review", status_code=201)

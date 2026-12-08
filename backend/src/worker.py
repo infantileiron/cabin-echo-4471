@@ -6,6 +6,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.business.model import calculate
+from src.checklists import materialize_run_checklist
 from src.datasets import read_dataset
 from src.queue import wait_for_work
 from src.runs import claim_run, finish_run
@@ -48,6 +49,15 @@ def process_once():
     with engine.begin() as conn:
         finish_run(conn, job, "succeeded" if result is not None else "failed",
                    result=result, error=error_message)
+    if result is not None:
+        # 成功后把每台一行的清单幂等落到当天表；失败不回滚已提交的 run 结果。
+        try:
+            with engine.begin() as conn:
+                day, row_count = materialize_run_checklist(conn, job, result)
+            LOG.info("checklist materialized day=%s rows=%s run=%s",
+                     day.isoformat(), row_count, job["id"])
+        except Exception:
+            LOG.exception("Checklist materialization failed for run %s", job["id"])
     return True
 
 
